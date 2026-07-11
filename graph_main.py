@@ -6,11 +6,17 @@ from agent.critic_agent import CriticAgent
 from agent.writer_agent import WriterAgent
 
 
-planner = PlannerAgent().get_agent()
-researcher = ResearchAgent().get_agent()
-critic = CriticAgent().get_agent()
-writer = WriterAgent().get_agent()
 branch_log = []
+
+
+def extract_text(node_result):
+    if not node_result:
+        return ""
+
+    try:
+        return node_result.result.message["content"][0]["text"]
+    except (AttributeError, KeyError, IndexError, TypeError):
+        return str(node_result.result)
 
 
 def get_critic_status(state):
@@ -19,10 +25,8 @@ def get_critic_status(state):
     if not critic_result:
         return "missing"
 
-    critic_text = str(critic_result.result).lower()
+    critic_text = extract_text(critic_result).lower()
 
-    # Check "insufficient" first because it contains
-    # the word "sufficient".
     if "status: insufficient" in critic_text:
         return "insufficient"
 
@@ -30,6 +34,7 @@ def get_critic_status(state):
         return "sufficient"
 
     return "unknown"
+
 
 def critic_approved(state):
     status = get_critic_status(state)
@@ -54,71 +59,60 @@ def critic_rejected(state):
         )
         return True
 
-    if status == "unknown":
-        branch_log.append(
-            "Critic did not return the expected status format."
-        )
-
-    if status == "missing":
-        branch_log.append(
-            "Critic result was missing from the graph state."
-        )
-
     return False
 
-builder = GraphBuilder()
 
-builder.add_node(planner, "planner")
-builder.add_node(researcher, "researcher")
-builder.add_node(critic, "critic")
-builder.add_node(writer, "writer")
+def build_graph():
+    planner = PlannerAgent().get_agent()
+    researcher = ResearchAgent().get_agent()
+    critic = CriticAgent().get_agent()
+    writer = WriterAgent().get_agent()
 
-builder.add_edge("planner", "researcher")
-builder.add_edge("researcher", "critic")
+    builder = GraphBuilder()
 
-builder.add_edge(
-    "critic",
-    "writer",
-    condition=critic_approved
-)
+    builder.add_node(planner, "planner")
+    builder.add_node(researcher, "researcher")
+    builder.add_node(critic, "critic")
+    builder.add_node(writer, "writer")
 
-builder.add_edge(
-    "critic",
-    "researcher",
-    condition=critic_rejected
-)
+    builder.add_edge("planner", "researcher")
+    builder.add_edge("researcher", "critic")
 
-builder.set_entry_point("planner")
+    builder.add_edge(
+        "critic",
+        "writer",
+        condition=critic_approved
+    )
 
-builder.set_max_node_executions(8)
+    builder.add_edge(
+        "critic",
+        "researcher",
+        condition=critic_rejected
+    )
 
-graph = builder.build()
+    builder.set_entry_point("planner")
+    builder.set_max_node_executions(8)
+
+    return builder.build()
 
 
-topic = input("Enter research topic: ").strip()
-language = input("Enter research language: ").strip()
+def run_research(topic, language="English"):
+    branch_log.clear()
 
-if not topic:
-    raise ValueError("Research topic cannot be empty.")
+    graph = build_graph()
 
-if not language:
-    language = "English"
-
-result = graph(
-    f"""
+    result = graph(
+        f"""
 Research topic: {topic}
 Output language: {language}
 
-Produce a structured research brief using the configured research-team
-workflow.
+Use the configured research-team workflow.
 
 The Planner must create exactly seven research questions.
 
-The Researcher must answer all seven questions clearly and factually.
-If this is another research pass, improve the research according to the
-Critic's feedback instead of repeating the same material.
+The Researcher must answer all questions clearly and factually.
 
-The Critic must review the research and return one of these exact values:
+The Critic must return:
 
 STATUS: sufficient
 
@@ -126,84 +120,71 @@ or
 
 STATUS: insufficient
 
-The Writer must create one final, well-structured research brief in
-the requested language after the Critic approves the research.
+If the research is insufficient, improve it using the Critic's feedback.
+
+The Writer must produce one final structured research brief.
 """
-)
-
-print("GRAPH STATUS")
-
-print(result.status)
-
-print("EXECUTION ORDER")
-
-
-execution_order = [
-    node.node_id
-    for node in result.execution_order
-]
-
-print(" -> ".join(execution_order))
-
-planner_node = result.results.get("planner")
-researcher_node = result.results.get("researcher")
-critic_node = result.results.get("critic")
-writer_node = result.results.get("writer")
-
-if planner_node:
-    planner_text = planner_node.result.message["content"][0]["text"]
-
-    print("PLANNER QUESTIONS")
-    print(planner_text)
-
-if researcher_node:
-    researcher_text = researcher_node.result.message["content"][0]["text"]
-
-
-    print("RESEARCHER NOTES")
-    print(researcher_text)
-
-if critic_node:
-    critic_text = critic_node.result.message["content"][0]["text"]
-
-    print("CRITIC REVIEW")
-    
-    print(critic_text)
-
-print("FINAL RESEARCH BRIEF")
-
-
-if writer_node:
-    final_text = writer_node.result.message["content"][0]["text"]
-    print(final_text)
-
-else:
-    print("Writer Agent did not execute.")
-
-    print(
-        "\nPossible reasons:\n"
-        "1. The Critic did not return the expected status.\n"
-        "2. The maximum node execution limit was reached.\n"
-        "3. One of the graph nodes failed."
     )
 
+    planner_text = extract_text(result.results.get("planner"))
+    researcher_text = extract_text(result.results.get("researcher"))
+    critic_text = extract_text(result.results.get("critic"))
+    writer_text = extract_text(result.results.get("writer"))
 
-print("EXECUTION LOG")
+    execution_order = [
+        node.node_id for node in result.execution_order
+    ]
+
+    return {
+        "topic": topic,
+        "language": language,
+        "result": result,
+        "planner_text": planner_text,
+        "researcher_text": researcher_text,
+        "critic_text": critic_text,
+        "writer_text": writer_text,
+        "execution_order": execution_order,
+        "branch_log": branch_log.copy(),
+        "token_usage": result.accumulated_usage
+    }
 
 
-for index, node in enumerate(result.execution_order, start=1):
-    print(
-        f"{index}. {node.node_id.capitalize()} Agent executed."
-    )
+def display_research_output(research_data):
+    print("\n--- GRAPH STATUS ---")
+    print(research_data["result"].status)
 
-print("\nBranch decisions:")
+    print("\n--- EXECUTION ORDER ---")
+    print(" -> ".join(research_data["execution_order"]))
 
-if branch_log:
-    for log_entry in branch_log:
-        print(f"- {log_entry}")
-else:
-    print("- No branch decision was recorded.")
+    print("\n--- PLANNER QUESTIONS ---")
+    print(research_data["planner_text"])
 
-print("TOKEN USAGE")
+    print("\n--- RESEARCHER NOTES ---")
+    print(research_data["researcher_text"])
 
-print(result.accumulated_usage)
+    print("\n--- CRITIC REVIEW ---")
+    print(research_data["critic_text"])
+
+    print("\n--- FINAL RESEARCH BRIEF ---")
+    print(research_data["writer_text"])
+
+    print("\n--- BRANCH LOG ---")
+    for log in research_data["branch_log"]:
+        print("-", log)
+
+    print("\n--- TOKEN USAGE ---")
+    print(research_data["token_usage"])
+
+
+if __name__ == "__main__":
+    topic = input("Enter research topic: ").strip()
+    language = input("Enter research language: ").strip()
+
+    if not topic:
+        raise ValueError("Research topic cannot be empty.")
+
+    if not language:
+        language = "English"
+
+    research_data = run_research(topic, language)
+    display_research_output(research_data)
